@@ -2,7 +2,7 @@
 'use strict';
 
 const Core = (() => {
-  const COLS = ['turnos', 'remedios', 'medicos', 'docs', 'crisis'];
+  const COLS = ['turnos', 'remedios', 'medicos', 'docs', 'crisis', 'tomas'];
   const DIAS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
@@ -23,7 +23,7 @@ const Core = (() => {
   };
   const id = () => Date.now().toString(32) + Math.floor(Math.random() * 32 ** 4).toString(32).padStart(4, '0');
 
-  function empty() { return { v: 1, cfg: {}, ficha: { u: 0 }, turnos: {}, remedios: {}, medicos: {}, docs: {}, crisis: {} }; }
+  function empty() { return { v: 1, cfg: {}, ficha: { u: 0 }, turnos: {}, remedios: {}, medicos: {}, docs: {}, crisis: {}, tomas: {} }; }
 
   // Mezcla: por cada ítem gana la versión con "u" (última edición) más nueva.
   // Devuelve también si hace falta subir (lo local tiene algo que lo remoto no).
@@ -51,9 +51,49 @@ const Core = (() => {
     return { data: out, push };
   }
 
+  // Horarios de toma: "8 y 20", "08:00, 14:30", "8.30" → ['08:00','08:30',...]
+  function horasDe(txt) {
+    const out = []; const re = /(\d{1,2})(?:[:.h](\d{2}))?/g; let m;
+    while ((m = re.exec(txt || ''))) { const h = +m[1], mi = +(m[2] || 0); if (h < 24 && mi < 60) out.push(pad(h) + ':' + pad(mi)); }
+    return [...new Set(out)].sort();
+  }
+  // Tomas de un remedio en una fecha
+  function tomasDia(r, fecha) {
+    if (r.frec === 'horas') return horasDe(r.horas);
+    if (r.frec === 'cada') {
+      const n = Number(r.cadaH) || 0; if (n < 1 || n > 24) return [];
+      const [h, mi] = (r.desde || '08:00').split(':').map(Number); const out = [];
+      for (let t = h * 60 + mi; t < h * 60 + mi + 1440; t += n * 60) { const x = t % 1440; out.push(pad(Math.floor(x / 60)) + ':' + pad(x % 60)); }
+      return [...new Set(out)].sort();
+    }
+    if (r.frec === 'dias') {
+      const n = Number(r.cadaD) || 1, dd = diff(r.desdeF || fecha, fecha);
+      if (dd < 0 || dd % n) return [];
+      return horasDe(r.horaD || '09:00').slice(0, 1);
+    }
+    return [];
+  }
+  function porDiaDe(r) {
+    const cant = Number(r.cant) || 1;
+    if (r.frec === 'horas' && horasDe(r.horas).length) return horasDe(r.horas).length * cant;
+    if (r.frec === 'cada' && Number(r.cadaH) >= 1) return Math.round(24 / Number(r.cadaH) * cant * 100) / 100;
+    if (r.frec === 'dias') return Math.round(cant / (Number(r.cadaD) || 1) * 1000) / 1000;
+    return Number(r.porDia) || 0;
+  }
+  const cantTxt = n => { n = Number(n) || 1; return n === 0.5 ? '½' : n === 0.25 ? '¼' : String(n).replace('.', ','); };
+  const listaY = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1];
+  function frecTexto(r) {
+    const c = Number(r.cant) || 1, cu = c === 1 ? '' : ` (${cantTxt(c)} por toma)`;
+    if (r.frec === 'horas' && horasDe(r.horas).length) return `Todos los días a las ${listaY(horasDe(r.horas))}${cu}`;
+    if (r.frec === 'cada' && Number(r.cadaH) >= 1) return `Cada ${r.cadaH} horas (${tomasDia(r, today()).join(' · ')})${cu}`;
+    if (r.frec === 'dias') { const n = Number(r.cadaD) || 1; return (n === 1 ? 'Todos los días' : n === 2 ? 'Día por medio' : n === 7 ? 'Una vez por semana' : `Cada ${n} días`) + ` a las ${(r.horaD || '09:00')}${cu}`; }
+    if (r.frec === 'sos') return 'Solo cuando hace falta';
+    return '';
+  }
+
   // Remedios: cuánto queda y cuándo encargar.
   function remedio(r, hoy = today()) {
-    const porDia = Number(r.porDia) || 0;
+    const porDia = porDiaDe(r);
     const stock = Number(r.stock) || 0;
     const margen = r.margen === '' || r.margen == null ? 7 : Number(r.margen);
     if (!porDia || !r.stockFecha) return { porDia, quedan: stock, dias: null, fin: null, encargar: null, estado: 'sin-calculo' };
@@ -72,6 +112,6 @@ const Core = (() => {
 
   function vivos(D, c) { return Object.values(D[c] || {}).filter(x => x && !x.del); }
 
-  return { COLS, pad, iso, parse, today, addDays, diff, fmt, fmtLargo, cuando, id, empty, merge, remedio, vivos };
+  return { COLS, pad, iso, parse, today, addDays, diff, fmt, fmtLargo, cuando, id, empty, merge, remedio, vivos, horasDe, tomasDia, porDiaDe, frecTexto, cantTxt };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

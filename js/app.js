@@ -1,7 +1,7 @@
 // 14Salud37 — interfaz
 'use strict';
 
-const VERSION = '1.1';
+const VERSION = '1.2';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const C = Core;
@@ -10,9 +10,14 @@ const fmtN = n => String(Math.round(n * 10) / 10).replace('.', ',');
 // ---------- estado ----------
 let D = load();
 let ME = localStorage.getItem('s37_me') || '';
-const st = { tab: 'inicio', sub: null, pasados: false, docTipo: '', status: '', statusMsg: '' };
+const st = { tab: 'inicio', sub: null, pasados: false, agenda: 'cal', mes: null, dia: null, docTipo: '', status: '', statusMsg: '' };
 
-function load() { try { return JSON.parse(localStorage.getItem('s37_data')) || C.empty(); } catch (e) { return C.empty(); } }
+function load() {
+  let d; try { d = JSON.parse(localStorage.getItem('s37_data')); } catch (e) {}
+  d = d || C.empty();
+  for (const c of C.COLS) d[c] = d[c] || {};
+  return d;
+}
 function saveLocal() { try { localStorage.setItem('s37_data', JSON.stringify(D)); } catch (e) { toast('No pude guardar en este aparato'); } }
 
 function put(col, obj) {
@@ -114,18 +119,21 @@ function errMsg(e) {
   return 'Algo falló: ' + e.message.slice(0, 140);
 }
 
+let scrollY0 = 0;
 function modal(html, cls = '') {
   const m = $('#modal');
   const wasOpen = !m.hidden;
   m.innerHTML = `<div class="sheet ${cls}">${html}</div>`;
-  m.hidden = false; document.body.classList.add('noscroll');
+  if (!wasOpen) { scrollY0 = window.scrollY; document.body.style.top = -scrollY0 + 'px'; document.body.classList.add('noscroll'); }
+  m.hidden = false;
   if (wasOpen) history.replaceState({ m: 1 }, ''); else history.pushState({ m: 1 }, '');
   m.scrollTop = 0;
   return m.firstElementChild;
 }
 function closeModal(fromPop) {
   const m = $('#modal'); if (m.hidden) return;
-  m.hidden = true; m.innerHTML = ''; document.body.classList.remove('noscroll');
+  m.hidden = true; m.innerHTML = '';
+  document.body.classList.remove('noscroll'); document.body.style.top = ''; window.scrollTo(0, scrollY0);
   if (!fromPop && history.state && history.state.m) history.back();
 }
 window.addEventListener('popstate', () => closeModal(true));
@@ -215,7 +223,7 @@ function alertas() {
 }
 
 // ---------- vistas ----------
-const TABS = [['inicio', '🏠', 'Inicio'], ['turnos', '📅', 'Turnos'], ['remedios', '💊', 'Remedios'], ['docs', '📂', 'Papeles'], ['mas', '☰', 'Más']];
+const TABS = [['inicio', '🏠', 'Inicio'], ['turnos', '📅', 'Agenda'], ['remedios', '💊', 'Remedios'], ['docs', '📂', 'Papeles'], ['mas', '☰', 'Más']];
 
 function render() {
   renderStatus();
@@ -235,9 +243,11 @@ function render() {
 function vInicio() {
   const al = alertas(), px = proximos().slice(0, 3);
   const ult = vivos('crisis').sort(crisisOrden)[0];
-  return `<h1 class="hoy">${esc(C.fmtLargo(C.today()))}</h1>
+  return `${crisisBanner()}${iosBanner()}<h1 class="hoy">${esc(C.fmtLargo(C.today()))}</h1>
+  <button class="crisis-btn" data-act="crisis-live">⚡ Crisis ahora<small>Cronómetro, qué hacer y a quién llamar</small></button>
   ${al.length ? `<section class="alerts">${al.map(a => `<button class="alert ${a.cls}" data-act="${a.act}" data-id="${a.id}"><span class="ico">${a.ico}</span><span>${a.txt}</span></button>`).join('')}</section>`
     : `<section class="okbox">✓ No hay nada urgente</section>`}
+  ${vTomasHoy()}
   <h2 class="sec">Próximos turnos</h2>
   ${px.length ? px.map(turnoCard).join('') : `<p class="muted">No hay turnos cargados. <button class="link" data-act="turno-new">Cargar uno</button></p>`}
   <h2 class="sec">Rápido</h2>
@@ -262,10 +272,129 @@ function turnoCard(t) {
 }
 
 function vTurnos() {
+  const seg = `<div class="seg"><button data-act="agenda" data-id="cal" class="${st.agenda === 'cal' ? 'on' : ''}">Calendario</button><button data-act="agenda" data-id="prox" class="${st.agenda === 'prox' ? 'on' : ''}">Próximos</button><button data-act="agenda" data-id="ant" class="${st.agenda === 'ant' ? 'on' : ''}">Anteriores</button></div>`;
+  if (st.agenda === 'cal') return `<h1>Agenda</h1>${seg}${vCal()}`;
+  st.pasados = st.agenda === 'ant';
   const list = st.pasados ? pasados() : proximos();
-  return `<h1>Turnos</h1>
-  <div class="seg"><button data-act="pasados" data-id="0" class="${!st.pasados ? 'on' : ''}">Próximos</button><button data-act="pasados" data-id="1" class="${st.pasados ? 'on' : ''}">Anteriores</button></div>
+  return `<h1>Agenda</h1>${seg}
   ${list.length ? list.map(turnoCard).join('') : `<p class="muted center">${st.pasados ? 'Todavía no hay turnos anteriores.' : 'No hay turnos próximos. Tocá + para cargar uno.'}</p>`}`;
+}
+
+// ---------- calendario ----------
+const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+function eventosMes(ym) {
+  const map = {};
+  const add = (f, o) => { if (f && f.slice(0, 7) === ym) (map[f] = map[f] || []).push(o); };
+  for (const t of vivos('turnos')) add(t.fecha, { k: 'turno', o: t, ord: '1' + (t.hora || '') });
+  for (const r of remActivos()) { const i = C.remedio(r); if (i.encargar) add(i.encargar, { k: 'enc', o: r, ord: '2' }); }
+  for (const d of vivos('docs')) if (d.tipo === 'Receta' && d.vence) add(d.vence, { k: 'vence', o: d, ord: '3' });
+  for (const c of vivos('crisis')) if (c.cuando) add(c.cuando.slice(0, 10), { k: 'crisis', o: c, ord: '4' + c.cuando });
+  for (const f in map) map[f].sort((a, b) => a.ord.localeCompare(b.ord));
+  return map;
+}
+function vCal() {
+  const hoy = C.today(), ym = st.mes || hoy.slice(0, 7);
+  const [y, m] = ym.split('-').map(Number);
+  const start = (new Date(y, m - 1, 1).getDay() + 6) % 7, dias = new Date(y, m, 0).getDate();
+  const map = eventosMes(ym);
+  const sel = st.dia && st.dia.startsWith(ym) ? st.dia : (hoy.startsWith(ym) ? hoy : ym + '-01');
+  let cells = '';
+  for (let i = 0; i < start; i++) cells += '<i></i>';
+  for (let d = 1; d <= dias; d++) {
+    const f = ym + '-' + C.pad(d), ev = map[f] || [];
+    const kinds = [...new Set(ev.map(e => e.k))];
+    cells += `<button data-act="dia" data-id="${f}" class="${f === hoy ? 'hoy' : ''} ${f === sel ? 'sel' : ''} ${f < hoy ? 'past' : ''}"><b>${d}</b><span>${kinds.map(k => `<em class="${k}"></em>`).join('')}</span></button>`;
+  }
+  const ev = map[sel] || [];
+  const item = e => {
+    if (e.k === 'turno') return turnoCard(e.o);
+    if (e.k === 'enc') return `<button class="card row" data-act="rem-open" data-id="${e.o.id}">💊 <span>Encargar ${esc(e.o.nombre)}<small>${e.o.encargado ? 'Ya encargado ' + esc(C.cuando(e.o.encargado)) : 'Se termina el ' + esc(C.fmt(C.remedio(e.o).fin))}</small></span></button>`;
+    if (e.k === 'vence') return `<button class="card row" data-act="doc-open" data-id="${e.o.id}">📝 <span>Vence: ${esc(e.o.titulo)}<small>Receta</small></span></button>`;
+    return `<button class="card row" data-act="crisis-open" data-id="${e.o.id}">⚡ <span>${esc(e.o.tipo || 'Crisis')}<small>${esc(e.o.cuando.slice(11, 16))}${e.o.duracion ? ' · ' + esc(e.o.duracion) : ''}</small></span></button>`;
+  };
+  return `<div class="cal">
+    <div class="cal-h"><button data-act="mes" data-id="-1" aria-label="Mes anterior">‹</button><b>${MESES[m - 1]} ${y}</b><button data-act="mes" data-id="1" aria-label="Mes siguiente">›</button></div>
+    <div class="cal-g cal-w"><span>L</span><span>M</span><span>M</span><span>J</span><span>V</span><span>S</span><span>D</span></div>
+    <div class="cal-g">${cells}</div>
+    <div class="cal-ley"><span><em class="turno"></em>Turno</span><span><em class="enc"></em>Encargar</span><span><em class="vence"></em>Receta vence</span><span><em class="crisis"></em>Crisis</span></div>
+  </div>
+  <h2 class="sec">${esc(C.fmtLargo(sel))}</h2>
+  ${ev.length ? ev.map(item).join('') : '<p class="muted">Nada este día.</p>'}
+  <button class="btn wide" data-act="turno-new" data-fecha="${sel}">＋ Turno este día</button>
+  ${!hoy.startsWith(ym) ? '<button class="link" data-act="mes" data-id="0">Volver a hoy</button>' : ''}`;
+}
+
+// ---------- tomas de hoy ----------
+function tomasHoy() {
+  const h = C.today(), out = [];
+  for (const r of remActivos()) for (const hora of C.tomasDia(r, h)) {
+    const id = h + '_' + r.id + '_' + hora.replace(':', '');
+    const tk = D.tomas[id];
+    out.push({ id, r, hora, ok: !!(tk && !tk.del && tk.ok), by: tk && tk.by });
+  }
+  return out.sort((a, b) => a.hora.localeCompare(b.hora) || a.r.nombre.localeCompare(b.r.nombre));
+}
+function vTomasHoy() {
+  const l = tomasHoy(); if (!l.length) return '';
+  const now = new Date(), ahora = C.pad(now.getHours()) + ':' + C.pad(now.getMinutes());
+  const hechas = l.filter(x => x.ok).length;
+  return `<h2 class="sec">Hoy le toca <small>${hechas}/${l.length}</small></h2><div class="tomas">
+    ${l.map(x => `<button class="toma ${x.ok ? 'ok' : x.hora <= ahora ? 'tarde' : ''}" data-act="toma" data-id="${x.id}">
+      <span class="chk-c">${x.ok ? '✓' : ''}</span><b>${x.hora}</b><span class="tn">${esc(x.r.nombre)}${x.r.dosis ? ' <small>' + esc(x.r.dosis) + '</small>' : ''}<small>${esc(C.cantTxt(x.r.cant))} ${Number(x.r.cant) > 1 ? 'pastillas' : 'pastilla'}${x.ok && x.by ? ' · marcó ' + esc(x.by.split('@')[0]) : ''}</small></span></button>`).join('')}
+  </div><p class="muted small">Tocá cada toma cuando la tome: así los dos ven si ya tomó.</p>`;
+}
+
+// ---------- crisis en vivo ----------
+const crT0 = () => Number(localStorage.getItem('s37_cr0') || 0);
+const durTxt = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + C.pad(s % 60); };
+function crisisBanner() {
+  const t0 = crT0(); if (!t0) return '';
+  return `<button class="crisis-on" data-act="crisis-live">⚡ Crisis en curso · <b data-crono>${durTxt(Date.now() - t0)}</b> · tocá para volver</button>`;
+}
+function crisisLive() {
+  let t0 = crT0(); if (!t0) { t0 = Date.now(); localStorage.setItem('s37_cr0', String(t0)); localStorage.removeItem('s37_cr5'); }
+  const f = D.ficha || {};
+  const m = (f.emergencias || '').match(/\+?\d[\d\s-]{2,}\d/);
+  const tel = m ? m[0].replace(/[^\d+]/g, '') : '';
+  const quien = (f.nombre || '').trim().split(/\s+/)[0] || 'Papá';
+  const ini = new Date(t0), hhmm = C.pad(ini.getHours()) + ':' + C.pad(ini.getMinutes());
+  const msg = `⚡ ${quien} está teniendo una crisis. Empezó a las ${hhmm}.`;
+  modal(`<div class="cr-live">
+    <p class="cr-t">⚡ Crisis en curso</p>
+    <div class="cr-crono" data-crono>${durTxt(Date.now() - t0)}</div>
+    <p class="cr-5" data-cr5 hidden>Pasaron 5 minutos: llamá a emergencias ya</p>
+    <div class="cr-calls">${tel ? `<a class="btn danger-fill" href="tel:${esc(tel)}">📞 ${esc(f.emergencias.split(/[\d+]/)[0].trim() || 'Emergencias')}</a>` : ''}<a class="btn danger-fill" href="tel:911">📞 911</a></div>
+    <ol class="cr-steps">
+      <li>Quedate tranquilo/a: el cronómetro ya está midiendo.</li>
+      <li>Corré lo que lo pueda lastimar y poné algo blando debajo de la cabeza.</li>
+      <li>No lo sujetes ni le pongas nada en la boca.</li>
+      <li>Cuando se aflojen los movimientos, ponelo de costado.</li>
+      <li>Quedate con él hasta que esté bien despierto.</li>
+    </ol>
+    <p class="small cr-warn">Llamá a emergencias si dura más de 5 minutos, si viene otra sin que se recupere, si se golpeó fuerte, si le cuesta respirar o si no se despierta. Si el neurólogo le indicó una medicación de rescate, seguí esa indicación.</p>
+    <a class="btn wide" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">💬 Avisar por WhatsApp</a>
+    <button class="btn primary wide big" data-act="crisis-fin">✓ Terminó la crisis</button>
+    <button class="link" data-act="crisis-cancel">Fue una falsa alarma</button>
+  </div>`, 'full crisis');
+  tick();
+}
+function tick() {
+  const t0 = crT0(); if (!t0) return;
+  const ms = Date.now() - t0;
+  document.querySelectorAll('[data-crono]').forEach(e => { e.textContent = durTxt(ms); });
+  if (ms >= 300000) {
+    document.querySelectorAll('[data-cr5]').forEach(e => { e.hidden = false; });
+    const sh = document.querySelector('.sheet.crisis'); if (sh) sh.classList.add('alarma');
+    if (!localStorage.getItem('s37_cr5')) { localStorage.setItem('s37_cr5', '1'); try { navigator.vibrate && navigator.vibrate([400, 200, 400, 200, 400]); } catch (e) {} }
+  }
+}
+setInterval(tick, 1000);
+
+// ---------- iPhone ----------
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function iosBanner() {
+  if (!isIOS() || navigator.standalone || localStorage.getItem('s37_iosok')) return '';
+  return `<div class="ios-b"><b>Tenela como app en el iPhone</b><span>Tocá <b>Compartir</b> <span class="ios-share">⬆︎</span> abajo y después <b>"Agregar a inicio"</b>.</span><button class="x" data-act="ios-ok" aria-label="Cerrar">✕</button></div>`;
 }
 
 function remCard(r) {
@@ -285,7 +414,7 @@ function remCard(r) {
   return `<div class="card rem ${cls}">
     <button class="rem-main" data-act="rem-open" data-id="${r.id}">
       <div class="t1">${esc(r.nombre)} ${r.dosis ? `<small>${esc(r.dosis)}</small>` : ''}</div>
-      ${r.horarios ? `<div class="t2">🕒 ${esc(r.horarios)}</div>` : ''}
+      ${C.frecTexto(r) || r.horarios ? `<div class="t2">🕒 ${esc([C.frecTexto(r), r.horarios].filter(Boolean).join(' · '))}</div>` : ''}
       <div class="t2">${linea}</div>
       ${i.porDia ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}
       <div class="tags">${tag}${rec}</div>
@@ -368,7 +497,7 @@ function guardiaHTML(big) {
     ${row('DNI', f.dni)}${row('Obra social', [f.obra, f.afiliado && 'N.º ' + f.afiliado].filter(Boolean).join(' · '))}
     ${row('Emergencias', f.emergencias)}${row('Grupo sanguíneo', f.grupo)}
     ${row('Alergias', f.alergias, 'alerta')}${row('Diagnósticos', f.diagnosticos)}
-    <div class="gr"><span>Medicación actual</span><b>${meds.length ? meds.map(r => esc(r.nombre) + (r.dosis ? ' ' + esc(r.dosis) : '') + (r.horarios ? ' — ' + esc(r.horarios) : '')).join('<br>') : '—'}</b></div>
+    <div class="gr"><span>Medicación actual</span><b>${meds.length ? meds.map(r => esc(r.nombre) + (r.dosis ? ' ' + esc(r.dosis) : '') + (C.frecTexto(r) || r.horarios ? ' — ' + esc([C.frecTexto(r), r.horarios].filter(Boolean).join(', ')) : '')).join('<br>') : '—'}</b></div>
     ${row('Contactos', f.contactos)}
     ${docs.length ? `<div class="gr"><span>Médicos</span><b>${docs.map(m => esc(m.nombre) + (m.especialidad ? ' (' + esc(m.especialidad) + ')' : '') + (m.tel ? ' ' + esc(m.tel) : '')).join('<br>')}</b></div>` : ''}
     ${row('Notas', f.notas)}
@@ -388,7 +517,8 @@ function vCrisis() {
   const en = n => list.filter(c => c.cuando && C.diff(c.cuando.slice(0, 10), h) < n).length;
   return `${back}<h1>Registro de crisis</h1>
   <div class="stats"><div><b>${list[0] ? esc(C.cuando(list[0].cuando.slice(0, 10))) : '—'}</b><small>última</small></div><div><b>${en(30)}</b><small>últimos 30 días</small></div><div><b>${en(90)}</b><small>últimos 90 días</small></div></div>
-  <button class="btn primary wide" data-act="crisis-new">⚡ Registrar una crisis</button>
+  <button class="crisis-btn" data-act="crisis-live">⚡ Crisis ahora<small>Arranca el cronómetro</small></button>
+  <button class="btn wide" data-act="crisis-new">✏️ Anotar una que ya pasó</button>
   <p class="muted small">Si una convulsión dura más de 5 minutos, o vienen una atrás de otra sin que se recupere, llamá a emergencias.</p>
   ${list.map(c => `<button class="card row" data-act="crisis-open" data-id="${c.id}"><span>${esc(c.tipo || 'Crisis')}<small>${esc(C.fmt(c.cuando.slice(0, 10)))} ${esc(c.cuando.slice(11, 16))}${c.duracion ? ' · ' + esc(c.duracion) : ''}</small></span></button>`).join('')}`;
 }
@@ -421,6 +551,7 @@ function vSetup() {
   if (!G.valid()) return `<div class="setup"><img src="icons/icon-192.png" alt="" class="logo"><h1>14Salud37</h1>
     <p>Turnos, remedios, recetas y papeles, compartidos en la familia.</p>
     <button class="btn primary wide" data-act="login">Entrar con Google</button>
+    <button class="link" data-act="login-redir">¿No se abre la ventana de Google? Entrá por acá</button>
     <p class="muted small">Google te va a pedir permiso para Drive (donde se guardan los datos y los papeles) y Calendar (para los avisos). Marcá todos los permisos.</p>
     ${G.ready() ? '' : '<p class="muted small">Cargando Google…</p>'}</div>`;
   if (st.setupFound === false) return `<div class="setup"><h1>Primera vez</h1>
@@ -471,11 +602,11 @@ async function createSpace(btn) {
 // ---------- formularios ----------
 const ESPEC = ['Neurología', 'Cardiología', 'Clínica médica', 'Kinesiología', 'Fonoaudiología', 'Laboratorio', 'Estudio / imágenes', 'Odontología', 'Oftalmología', 'Psicología', 'Nutrición'];
 
-function turnoForm(t) {
+function turnoForm(t, fecha) {
   const meds = vivos('medicos').map(m => m.nombre);
   const lugares = [...new Set(vivos('medicos').map(m => m.lugar).concat(vivos('turnos').map(x => x.lugar)).filter(Boolean))];
   openForm({
-    title: t ? 'Editar turno' : 'Nuevo turno', values: t || { fecha: C.today() },
+    title: t ? 'Editar turno' : 'Nuevo turno', values: t || { fecha: fecha || C.today() },
     fields: [
       { k: 'fecha', label: 'Fecha', type: 'date', req: true },
       { k: 'hora', label: 'Hora', type: 'time' },
@@ -511,13 +642,22 @@ function turnoOpen(t) {
 
 function remForm(r) {
   openForm({
-    title: r ? 'Editar remedio' : 'Nuevo remedio', values: r || { margen: 7, receta: true, activo: true },
+    title: r ? 'Editar remedio' : 'Nuevo remedio',
+    values: Object.assign({ margen: 7, receta: true, activo: true, frec: r && !r.frec && r.porDia ? 'sos' : 'horas', cant: 1, desde: '08:00', cadaD: 2, desdeF: C.today(), horaD: '09:00' }, r || {}),
     fields: [
       { k: 'nombre', label: 'Nombre', req: true, ph: 'Como figura en la caja' },
       { k: 'dosis', label: 'Dosis', ph: 'Ej: 500 mg' },
       { k: 'para', label: 'Para qué es', ph: 'Opcional' },
-      { k: 'horarios', label: 'Cuándo lo toma', ph: 'Ej: 1 a la mañana y 1 a la noche' },
-      { k: 'porDia', label: 'Pastillas por día (en total)', type: 'number', ph: 'Ej: 2 (o 0,5 si es media)' },
+      { k: 'frec', label: '¿Cada cuánto lo toma?', type: 'select', opts: [['horas', 'Todos los días, a horarios fijos'], ['cada', 'Cada tantas horas'], ['dias', 'Cada tantos días (día por medio, semanal…)'], ['sos', 'Solo cuando hace falta']] },
+      { k: 'horas', label: '¿A qué hora?', ph: 'Ej: 8 y 20   o   8:30, 14, 21', help: 'Poné todos los horarios del día, separados por coma o "y".' },
+      { k: 'cadaH', label: 'Cada cuántas horas', type: 'number', ph: 'Ej: 8' },
+      { k: 'desde', label: 'Primera toma del día', type: 'time' },
+      { k: 'cadaD', label: 'Cada cuántos días', type: 'number', help: '2 = día por medio · 7 = una vez por semana' },
+      { k: 'desdeF', label: 'Un día que le tocó (para contar desde ahí)', type: 'date' },
+      { k: 'horaD', label: 'A qué hora', type: 'time' },
+      { k: 'cant', label: 'Cuántas pastillas por toma', type: 'number', ph: 'Ej: 1, o 0,5 si es media' },
+      { k: 'porDia', label: 'Más o menos cuántas por día (para calcular cuándo encargar)', type: 'number', help: 'Si no sabés, dejalo vacío.' },
+      { k: 'horarios', label: 'Aclaración', ph: 'Ej: con el desayuno, después de comer' },
       ...(r ? [] : [{ k: 'stock', label: '¿Cuántas pastillas hay ahora?', type: 'number', help: 'Sumá todas las cajas abiertas y cerradas.' }]),
       { k: 'margen', label: 'Avisar para encargar con cuántos días de anticipación', type: 'number' },
       { k: 'donde', label: 'Dónde se encarga', ph: 'Farmacia, obra social…' },
@@ -525,8 +665,22 @@ function remForm(r) {
       { k: 'notas', label: 'Notas', type: 'textarea', rows: 2 },
       ...(r ? [{ k: 'activo', label: 'Lo sigue tomando', type: 'check', help: 'Si lo dejó, destildá esto: deja de avisar pero queda guardado.' }] : [])
     ],
+    after: fm => {
+      const show = () => {
+        const f = fm.elements.frec.value;
+        const vis = { horas: ['horas', 'cant'], cada: ['cadaH', 'desde', 'cant'], dias: ['cadaD', 'desdeF', 'horaD', 'cant'], sos: ['porDia'] }[f];
+        for (const k of ['horas', 'cadaH', 'desde', 'cadaD', 'desdeF', 'horaD', 'cant', 'porDia']) $(`[data-k=${k}]`, fm).hidden = !vis.includes(k);
+      };
+      fm.elements.frec.addEventListener('change', show); show();
+    },
     onSave: v => {
+      if (v.frec === 'horas' && !C.horasDe(v.horas).length) { toast('Poné al menos un horario, por ejemplo "8 y 20"'); return false; }
+      if (v.frec === 'cada' && !(v.cadaH >= 1 && v.cadaH <= 24)) { toast('Cada cuántas horas: un número entre 1 y 24'); return false; }
+      if (v.frec === 'dias' && !(v.cadaD >= 1)) { toast('Cada cuántos días: un número desde 1'); return false; }
+      if (v.cant === '' || !(v.cant > 0)) v.cant = 1;
+      if (v.frec === 'horas') v.horas = C.horasDe(v.horas).join(', ');
       const o = Object.assign({}, r || {}, v);
+      if (o.frec !== 'sos') o.porDia = C.porDiaDe(o);
       if (!r) { o.activo = true; o.stockFecha = C.today(); }
       if (o.margen === '') o.margen = 7;
       put('remedios', o); toast('Remedio guardado');
@@ -540,7 +694,7 @@ function remOpen(r) {
   modal(`${head(r.nombre)}
     <div class="det">
       ${r.dosis ? `<p class="big">${esc(r.dosis)}</p>` : ''}${r.para ? `<p>Para: ${esc(r.para)}</p>` : ''}
-      ${r.horarios ? `<p>🕒 ${esc(r.horarios)}</p>` : ''}
+      ${C.frecTexto(r) ? `<p>🕒 <b>${esc(C.frecTexto(r))}</b></p>` : ''}${r.horarios ? `<p class="muted">${esc(r.horarios)}</p>` : ''}
       <div class="box">${i.porDia ? `<p>Toma <b>${fmtN(i.porDia)}</b> por día. Quedan aprox. <b>${fmtN(i.quedan)}</b>.</p>
         <p>Alcanza hasta el <b>${esc(C.fmtLargo(i.fin))}</b>. Encargar el <b>${esc(C.fmtLargo(i.encargar))}</b> (${i.margen} días antes).</p>` : '<p>Falta cargar pastillas por día para calcular.</p>'}
         ${r.encargado ? `<p class="tag info">Encargado ${esc(C.cuando(r.encargado))}</p>` : ''}
@@ -674,8 +828,8 @@ function medForm(m) {
     onDelete: m ? () => remove('medicos', m.id) : null });
 }
 function nowLocal() { const d = new Date(); return C.iso(d) + 'T' + C.pad(d.getHours()) + ':' + C.pad(d.getMinutes()); }
-function crisisForm(c) {
-  openForm({ title: c ? 'Editar crisis' : 'Registrar crisis', values: c || { cuando: nowLocal() },
+function crisisForm(c, pre) {
+  openForm({ title: c ? 'Editar crisis' : 'Registrar crisis', values: c || pre || { cuando: nowLocal() },
     intro: c ? '' : 'Anotá lo que puedas, después se completa.',
     fields: [
       { k: 'cuando', label: 'Cuándo', type: 'datetime-local', req: true },
@@ -732,7 +886,31 @@ const A = {
   sub: (id) => { st.sub = id || null; render(); window.scrollTo(0, 0); },
   pasados: (id) => { st.pasados = id === '1'; render(); },
   doctipo: (id) => { st.docTipo = id; render(); },
-  'turno-new': () => turnoForm(null),
+  'turno-new': (id, el) => turnoForm(null, el.dataset.fecha),
+  agenda: (id) => { st.agenda = id; render(); },
+  mes: (id) => {
+    if (id === '0') { st.mes = null; st.dia = null; render(); return; }
+    const [y, m] = (st.mes || C.today().slice(0, 7)).split('-').map(Number);
+    const d = new Date(y, m - 1 + Number(id), 1); st.mes = d.getFullYear() + '-' + C.pad(d.getMonth() + 1); st.dia = null; render();
+  },
+  dia: (id) => { st.dia = id; render(); },
+  toma: (id) => {
+    const tk = D.tomas[id];
+    if (tk && !tk.del && tk.ok) remove('tomas', id);
+    else { const [f, rid, hm] = id.split('_'); put('tomas', { id, fecha: f, rem: rid, hora: hm.slice(0, 2) + ':' + hm.slice(2), ok: true, cuando: new Date().toISOString() }); }
+  },
+  'crisis-live': () => crisisLive(),
+  'crisis-fin': () => {
+    const t0 = crT0(); if (!t0) { closeModal(); return; }
+    const ms = Date.now() - t0, s = Math.round(ms / 1000);
+    localStorage.removeItem('s37_cr0'); localStorage.removeItem('s37_cr5');
+    const d = new Date(t0);
+    crisisForm(null, { cuando: C.iso(d) + 'T' + C.pad(d.getHours()) + ':' + C.pad(d.getMinutes()), duracion: (s >= 60 ? Math.floor(s / 60) + ' min ' : '') + (s % 60) + ' s', tipo: 'Convulsión' });
+    render();
+  },
+  'crisis-cancel': () => { if (!confirm('¿Fue una falsa alarma? No se guarda nada.')) return; localStorage.removeItem('s37_cr0'); localStorage.removeItem('s37_cr5'); closeModal(); render(); },
+  'ios-ok': () => { localStorage.setItem('s37_iosok', '1'); render(); },
+  'login-redir': () => G.loginRedirect(ME),
   'turno-open': (id) => D.turnos[id] && turnoOpen(D.turnos[id]),
   'turno-edit': (id) => turnoForm(D.turnos[id]),
   'rem-new': () => remForm(null),
@@ -794,6 +972,7 @@ const A = {
   },
   'cid-save': () => { const v = $('#cid').value.trim(); if (!/\.apps\.googleusercontent\.com$/.test(v)) { toast('Tiene que terminar en .apps.googleusercontent.com'); return; } localStorage.setItem('s37_cid', v); G.init(); render(); },
   login: async () => {
+    if (navigator.standalone) { G.loginRedirect(ME); return; }
     try { await G.login(''); st.setupFound = undefined; render(); if (D.cfg.fileId) sync(); }
     catch (e) { toast(errMsg(e)); }
   },
@@ -817,6 +996,9 @@ $('#st').addEventListener('click', () => {
 (function boot() {
   const p = new URLSearchParams(location.search);
   if (p.get('cid')) { localStorage.setItem('s37_cid', p.get('cid')); history.replaceState(null, '', location.pathname); }
+  const red = G.handleRedirect();
+  if (red && red !== 'ok') setTimeout(() => toast(red === 'FALTAN_PERMISOS' ? errMsg(new Error(red)) : 'Google no dejó entrar (' + red + ')'), 300);
+  if (red === 'ok') { st.setupFound = undefined; setTimeout(() => { if (D.cfg.fileId) sync(); }, 300); }
   render();
   const tryInit = () => { if (G.ready()) { G.init(); render(); if (D.cfg.fileId) sync(); } else setTimeout(tryInit, 300); };
   tryInit();

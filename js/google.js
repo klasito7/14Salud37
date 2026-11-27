@@ -45,6 +45,31 @@ const G = (() => {
     });
   }
 
+  // Entrar yendo a Google y volviendo (anda mejor en el iPhone con la app agregada a inicio).
+  // Requiere que la dirección de la app esté en "URIs de redireccionamiento autorizados" del cliente.
+  function loginRedirect(hint) {
+    const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    localStorage.setItem('s37_oauth_state', state);
+    const p = new URLSearchParams({ client_id: cid(), redirect_uri: location.origin + location.pathname, response_type: 'token',
+      scope: SCOPES, include_granted_scopes: 'true', state });
+    if (hint) p.set('login_hint', hint);
+    location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString();
+  }
+  function handleRedirect() {
+    const h0 = location.hash;
+    if (!/access_token=|error=/.test(h0)) return null;
+    const h = new URLSearchParams(h0.slice(1));
+    history.replaceState(null, '', location.pathname + location.search);
+    const ok = h.get('state') && h.get('state') === localStorage.getItem('s37_oauth_state');
+    localStorage.removeItem('s37_oauth_state');
+    if (!ok) return 'estado inválido';
+    if (h.get('error')) return h.get('error');
+    const sc = (h.get('scope') || '').split(' ');
+    if (!SCOPES.split(' ').every(x => sc.includes(x))) return 'FALTAN_PERMISOS';
+    tok = h.get('access_token'); exp = Date.now() + (Number(h.get('expires_in') || 3600) - 120) * 1000; saveTok();
+    return 'ok';
+  }
+
   function logout() {
     if (tok && ready()) try { google.accounts.oauth2.revoke(tok, () => {}); } catch (e) {}
     tok = null; exp = 0; saveTok();
@@ -135,5 +160,5 @@ const G = (() => {
     }
   };
 
-  return { init, login, logout, valid, ready, cid, Drive, Cal };
+  return { init, login, loginRedirect, handleRedirect, logout, valid, ready, cid, Drive, Cal };
 })();

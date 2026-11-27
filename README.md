@@ -9,6 +9,9 @@ Funciona en iPhone, Android y PC. Es independiente de cualquier otra app: usa su
 - **Avisos:** cada turno y cada "encargar remedio" se crea en un calendario de Google compartido. Google Calendar avisa 2 días antes y unas 12 h antes, en todos los celulares invitados.
 - **Remedios:** con pastillas por día y cuántas hay, calcula hasta cuándo alcanzan y cuándo encargar (por defecto 7 días antes). "Llegó" suma una caja; "Lo encargué" lo marca para que el otro lo sepa.
 - **Papeles:** fotos o PDF de recetas, órdenes, estudios, etc., en `14Salud37/Documentos` en Drive. Las recetas tienen vencimiento y se asocian a un remedio.
+- **Hoy le toca:** cada remedio tiene horarios (fijos, cada X horas o cada X días) y las tomas del día se tildan; los dos ven si ya tomó.
+- **Agenda con calendario:** turnos, días de encargar, recetas que vencen y crisis.
+- **⚡ Crisis ahora:** cronómetro, qué hacer, aviso a los 5 minutos, llamar a emergencias, avisar por WhatsApp y guardar la crisis con su duración.
 - **Ficha de guardia, médicos y registro de crisis.**
 - Funciona sin conexión: lo que se cargue se sube cuando vuelve internet.
 
@@ -18,7 +21,7 @@ Funciona en iPhone, Android y PC. Es independiente de cualquier otra app: usa su
 2. **APIs y servicios → Biblioteca:** habilitá **Google Drive API** y **Google Calendar API**.
 3. **Google Auth Platform** (o "Pantalla de consentimiento de OAuth"): poné el nombre `14Salud37` y tu mail, y elegí público **Externo**.
 4. **Público → Usuarios de prueba:** agregá tu mail y el de cada persona que vaya a usarla.
-5. **Clientes → Crear cliente → Aplicación web.** En **Orígenes de JavaScript autorizados** poné `https://klasito7.github.io`. Creá el cliente y copiá el **ID de cliente**.
+5. **Clientes → Crear cliente → Aplicación web.** En **Orígenes de JavaScript autorizados** poné `https://klasito7.github.io` y en **URIs de redireccionamiento autorizados** `https://klasito7.github.io/14Salud37/` (lo usa el iPhone con la app agregada a inicio). Creá el cliente y copiá el **ID de cliente**.
 6. Pegá ese ID en `js/config.js` (`CLIENT_ID`).
 7. Abrí <https://klasito7.github.io/14Salud37/>, tocá **Entrar con Google** y luego **Crear el espacio**.
 8. En **Más → Ajustes → Invitar**, poné el mail de la otra persona y mandale el link por WhatsApp.
