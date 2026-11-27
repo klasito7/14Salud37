@@ -1,5 +1,5 @@
 // 14Salud37 — funciona sin conexión (la app; los datos se guardan en el aparato y se sincronizan con Google)
-const CACHE = 's37-v1.0.1';
+const CACHE = 's37-v1.1';
 const FILES = ['./', 'index.html', 'css/styles.css', 'js/config.js', 'js/core.js', 'js/google.js', 'js/app.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 

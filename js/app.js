@@ -1,7 +1,7 @@
 // 14Salud37 — interfaz
 'use strict';
 
-const VERSION = '1.0';
+const VERSION = '1.1';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const C = Core;
@@ -246,6 +246,7 @@ function vInicio() {
     <button data-act="doc-new"><span>📷</span>Guardar receta o papel</button>
     <button data-act="crisis-new"><span>⚡</span>Registrar crisis</button>
     <button data-act="guardia"><span>🚑</span>Ficha de guardia</button>
+    <button data-act="buscar-celu" class="span2"><span>📳</span>Hacer sonar su celu</button>
   </div>
   ${ult ? `<p class="muted center">Última crisis registrada: ${esc(C.cuando(ult.cuando.slice(0, 10)))}</p>` : ''}`;
 }
@@ -345,6 +346,7 @@ const FICHA_F = [
   { k: 'grupo', label: 'Grupo sanguíneo' },
   { k: 'alergias', label: 'Alergias', type: 'textarea', rows: 2, ph: 'Si no tiene, poné "Ninguna conocida"' },
   { k: 'diagnosticos', label: 'Diagnósticos y antecedentes', type: 'textarea', rows: 4 },
+  { k: 'celu', label: 'Su celular es', type: 'select', opts: [['', '—'], ['android', 'Android (Samsung, Motorola, Xiaomi…)'], ['iphone', 'iPhone']], help: 'Para el botón "Hacer sonar su celu".' },
   { k: 'contactos', label: 'Contactos de emergencia', type: 'textarea', rows: 3, ph: 'Nombre – teléfono' },
   { k: 'notas', label: 'Otras notas importantes', type: 'textarea', rows: 3 }
 ];
@@ -620,14 +622,43 @@ async function docOpen(d) {
       ${d.vence ? `<p>Vence: <b>${esc(C.fmtLargo(d.vence))}</b>${d.vence < C.today() ? ' <span class="tag bad">Vencida</span>' : ''}</p>` : ''}
       ${rem && !rem.del ? `<p>💊 ${esc(rem.nombre)}</p>` : ''}${tur && !tur.del ? `<p>📅 Turno ${esc(C.fmt(tur.fecha))} ${esc(tur.especialidad || '')}</p>` : ''}
       ${d.notas ? `<p>${esc(d.notas)}</p>` : ''}
-      <div class="row2"><a class="btn" target="_blank" rel="noopener" href="${G.Drive.link(d.fileId)}">Abrir en Drive</a><button class="btn" data-act="doc-edit" data-id="${d.id}">✏️ Editar</button></div>
+      <div class="row2"><a class="btn" target="_blank" rel="noopener" href="${G.Drive.link(d.fileId)}">Abrir en Drive</a><a class="btn" id="dl" hidden>⬇️ Descargar</a></div>
+      <button class="btn wide" data-act="doc-edit" data-id="${d.id}">✏️ Editar</button>
     </div>`, 'full');
   try {
     const b = await G.Drive.blob(d.fileId);
     const url = URL.createObjectURL(b);
     const pv = $('#pv', s); if (!pv) return;
-    pv.innerHTML = b.type.startsWith('image/') ? `<img src="${url}" alt="">` : b.type === 'application/pdf' ? `<iframe src="${url}" title="PDF"></iframe>` : '<p class="muted">Abrilo en Drive para verlo.</p>';
-  } catch (e) { const pv = $('#pv', s); if (pv) pv.innerHTML = `<p class="muted center">${esc(errMsg(e))}</p>`; }
+    const dl = $('#dl', s);
+    if (dl) { dl.href = url; dl.download = (d.titulo || 'papel') + (b.type === 'application/pdf' ? '.pdf' : '.jpg'); dl.hidden = false; }
+    if (b.type.startsWith('image/')) pv.innerHTML = `<img src="${url}" alt="">`;
+    else if (b.type === 'application/pdf' || d.mime === 'application/pdf') await renderPdf(b, pv);
+    else pv.innerHTML = '<p class="muted">Abrilo en Drive para verlo.</p>';
+  } catch (e) { console.warn(e); const pv = $('#pv', s); if (pv) pv.innerHTML = `<p class="muted center">${esc(errMsg(e))}<br>Probá con "Abrir en Drive".</p>`; }
+}
+
+// Visor de PDF propio (pdf.js incluido en la app): el navegador del celu no muestra PDFs dentro de la página
+let pdfjs = null;
+async function renderPdf(blob, box) {
+  const base = new URL('vendor/pdfjs/', document.baseURI).href;
+  if (!pdfjs) {
+    pdfjs = await import(base + 'pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+  }
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false,
+    standardFontDataUrl: base + 'standard_fonts/', wasmUrl: base + 'wasm/' }).promise;
+  box.innerHTML = '';
+  box.classList.add('pdf');
+  const w = box.clientWidth || 360, dpr = Math.min(window.devicePixelRatio || 1, 2.5), max = Math.min(doc.numPages, 15);
+  for (let i = 1; i <= max; i++) {
+    const page = await doc.getPage(i);
+    const vp = page.getViewport({ scale: w / page.getViewport({ scale: 1 }).width * dpr });
+    const cv = document.createElement('canvas');
+    cv.width = Math.floor(vp.width); cv.height = Math.floor(vp.height);
+    box.appendChild(cv);
+    await page.render({ canvas: cv, canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+  }
+  if (doc.numPages > max) box.insertAdjacentHTML('beforeend', `<p class="muted center">Se muestran ${max} de ${doc.numPages} páginas. El resto, en "Abrir en Drive".</p>`);
 }
 
 function medForm(m) {
@@ -733,6 +764,19 @@ const A = {
   'crisis-edit': (id) => crisisForm(D.crisis[id]),
   'ficha-edit': () => openForm({ title: 'Ficha de guardia', values: D.ficha, fields: FICHA_F,
     onSave: v => { D.ficha = Object.assign({}, D.ficha, v, { u: Date.now(), by: ME }); saveLocal(); render(); soon(); toast('Ficha guardada'); } }),
+  'buscar-celu': () => {
+    const t = (D.ficha || {}).celu;
+    if (!t) { toast('Primero elegí qué celular tiene: Más → Ficha de guardia → Editar → "Su celular es"'); return; }
+    const and = t === 'android';
+    modal(`${head('Hacer sonar su celu')}<div class="det">
+      <p>Se abre <b>${and ? 'Encontrar (Find Hub) de Google' : 'Buscar de Apple (iCloud)'}</b>. Entrá con <b>la cuenta ${and ? 'de Google' : 'de Apple'} de su celular</b> y tocá <b>"Reproducir sonido"</b>: suena fuerte aunque esté en silencio.</p>
+      <a class="btn primary wide" target="_blank" rel="noopener" href="${and ? 'https://www.google.com/android/find' : 'https://www.icloud.com/find'}">📳 Abrir y hacer sonar</a>
+      <div class="box"><h3>Para que ande</h3><p class="small">${and
+        ? 'En su celular: Ajustes → Google → Encontrar mi dispositivo (o Find Hub) activado, con ubicación prendida y conectado a internet.'
+        : 'En su iPhone: Ajustes → su nombre → Buscar → Buscar mi iPhone activado, conectado a internet.'}</p>
+        <p class="small">La contraseña de su cuenta no se guarda en esta app: guardala en el gestor de contraseñas de tu celu o de la compu para que se complete sola.</p></div>
+    </div>`);
+  },
   guardia: () => modal(`${head('Ficha de guardia')}${guardiaHTML(true)}`, 'full'),
   share: () => shareForm(),
   copy: (id) => { navigator.clipboard && navigator.clipboard.writeText(id).then(() => toast('Copiado'), () => toast('No pude copiar')); },
